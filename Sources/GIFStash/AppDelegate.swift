@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var hotKey: HotKey?
     private var lastPopoverClose = Date.distantPast
+    private var unseenError: Notice?
     private let normalIcon = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: "GIF Stash")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -99,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             drop.autoresizingMask = [.width, .height]
             drop.passClicksThrough = true
             drop.onDrop = { [weak self] in self?.handleDrop($0, fromIcon: true) }
-            drop.onHover = { [weak button, weak self] on in button?.image = on ? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: nil) : self?.normalIcon }
+            drop.onHover = { [weak button, weak self] on in button?.image = on ? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: nil) : self?.restIcon }
             button.addSubview(drop)
         }
 
@@ -144,16 +145,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Task {
             let s = await Importer.run(payload, store: store)
             guard !s.isEmpty else { return }
-            store.post(s.message, isError: s.added + s.duplicates == 0)
-            if fromIcon { flashIcon(ok: s.added + s.duplicates > 0) }
+            let failed = s.added + s.duplicates == 0
+            store.post(s.message, isError: failed)
+            guard !popover.isShown else { return }
+            // パネルが閉じていると通知が見えないので、アイコンで知らせる。
+            // 失敗はパネルを開くまで警告アイコンのまま残す(時間で消すと見逃す)
+            if failed {
+                unseenError = store.notice
+                statusItem.button?.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "取り込みに失敗")
+            } else {
+                flashIcon()
+            }
         }
     }
 
-    private func flashIcon(ok: Bool) {
-        let name = ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-        statusItem.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+    /// 失敗が未確認なら警告アイコン、それ以外は通常アイコン
+    private var restIcon: NSImage? {
+        unseenError == nil ? normalIcon : NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "取り込みに失敗")
+    }
+
+    private func flashIcon() {
+        statusItem.button?.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            self?.statusItem.button?.image = self?.normalIcon
+            self?.statusItem.button?.image = self?.restIcon
         }
     }
 
@@ -177,6 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSApp.activate()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
+            if let e = unseenError {
+                // 閉じている間の失敗を、開いたときに改めて出す
+                unseenError = nil
+                statusItem.button?.image = normalIcon
+                DispatchQueue.main.async { [weak self] in self?.store.post(e.text, isError: true) }
+            }
         }
     }
 

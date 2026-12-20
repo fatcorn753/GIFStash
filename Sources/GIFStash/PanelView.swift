@@ -96,7 +96,10 @@ struct PanelView: View {
         .onReceive(store.$notice) { n in
             guard let n else { return }
             toast = n
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { if toast == n { toast = nil } }
+            // 失敗は自動で消さない(クリックで閉じる)。成功だけ時間で消す
+            if !n.isError {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { if toast == n { toast = nil } }
+            }
         }
     }
 
@@ -244,6 +247,7 @@ struct PanelView: View {
                 .background(toast.isError ? Color.red : Color.black.opacity(0.8), in: Capsule())
                 .padding(.bottom, 12)
                 .transition(.opacity)
+                .onTapGesture { self.toast = nil }
         }
     }
 }
