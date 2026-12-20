@@ -92,4 +92,9 @@ extension ImporterTests {
         XCTAssertFalse(s.failures.isEmpty)
         XCTAssertTrue(store.items.isEmpty)
     }
+
+    func testMediaURLsInHTML() {
+        let html = #"<a href="https://www.youtube.com/watch?v=x"><img class="a" src="https://i.ytimg.com/vi/x/hq.webp?a=1&amp;b=2"></a><img src='data:image/png;base64,AA'>"#
+        XCTAssertEqual(Payload.mediaURLs(inHTML: html).map(\.absoluteString), ["https://i.ytimg.com/vi/x/hq.webp?a=1&b=2"])
+    }
 }

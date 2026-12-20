@@ -5,6 +5,8 @@ import AppKit
 struct Payload {
     var files: [URL] = []
     var webURLs: [URL] = []
+    /// ドラッグ元の HTML に含まれる画像・動画の URL。画像がリンクで包まれていると `webURLs` はリンク先のページになるので、こちらを先に試す
+    var htmlMediaURLs: [URL] = []
     var gif: Data?
     var imageData: Data?
     var string: String?
@@ -15,7 +17,7 @@ struct Payload {
 
     static let gifType = NSPasteboard.PasteboardType("com.compuserve.gif")
     static let dragTypes: [NSPasteboard.PasteboardType] =
-        [.fileURL, .URL, .png, .tiff, .string, gifType] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        [.fileURL, .URL, .png, .tiff, .string, .html, gifType] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     static func read(from pb: NSPasteboard) -> Payload {
         var p = Payload()
@@ -23,6 +25,7 @@ struct Payload {
         let urls = (pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         p.files = urls.filter(\.isFileURL).map { ($0 as NSURL).filePathURL ?? $0 }
         p.webURLs = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
+        if let html = pb.string(forType: .html) { p.htmlMediaURLs = mediaURLs(inHTML: html) }
         p.gif = pb.data(forType: gifType)
         if let png = pb.data(forType: .png) {
             p.imageData = png
@@ -31,6 +34,17 @@ struct Payload {
         }
         p.string = pb.string(forType: .string)
         return p
+    }
+
+    /// `<img src>` / `<video src>` / `<source src>` の http(s) URL を出現順に返す
+    static func mediaURLs(inHTML html: String) -> [URL] {
+        guard let re = try? NSRegularExpression(pattern: #"<(?:img|video|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"#, options: .caseInsensitive) else { return [] }
+        let ns = html as NSString
+        return re.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            let raw = ns.substring(with: m.range(at: 1)).replacingOccurrences(of: "&amp;", with: "&")
+            guard let u = URL(string: raw), ["http", "https"].contains(u.scheme?.lowercased() ?? "") else { return nil }
+            return u
+        }
     }
 
     /// `performDragOperation` の中で呼ぶ。ドロップの後(非同期の取り込みの中)で呼ぶと AppKit が例外で落ちる。
@@ -155,7 +169,8 @@ enum Importer {
         if !files.isEmpty || !p.files.isEmpty || promised { return s }
 
         // 2. Web 上の画像・動画の URL(ブラウザからのドラッグ)。元の GIF/動画をそのまま取る
-        for url in p.webURLs {
+        for url in p.htmlMediaURLs + p.webURLs {
+            if s.added + s.duplicates > 0 { break }  // 最初に取れたものだけ(同じ画像を二重に数えない)
             do {
                 let data = try await download(url)
                 record(Result { try store.addMedia(data, name: nameFrom(url), hintExt: url.pathExtension, sourceURL: url.absoluteString) })
