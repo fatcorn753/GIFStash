@@ -12,7 +12,7 @@ final class ImporterTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
-    private func writeFile(_ name: String, _ data: Data) throws -> URL {
+    func writeFile(_ name: String, _ data: Data) throws -> URL {
         let url = dir.appendingPathComponent(name)
         try data.write(to: url)
         return url
@@ -51,5 +51,45 @@ final class ImporterTests: XCTestCase {
         let s = await Importer.run(p, store: store)
         XCTAssertEqual(s.added, 1)
         XCTAssertEqual(store.items.first?.text, "ためになる言葉")
+    }
+}
+
+// MARK: ファイルの「受け渡しの約束」(スクリーンショットのサムネイルのドラッグなど)
+// 実際の受け取り(NSFilePromiseReceiver)はドロップの最中にしか動かないので、ここでは受け取り済みの結果の扱いだけを試す。
+
+@MainActor
+extension ImporterTests {
+    func testPromisedFileIsImportedAsMedia() async throws {
+        var p = Payload()
+        p.string = "スクリーンショット 2026-12-20 18.09.59.png"   // 本物のドラッグには、ファイル名の文字列も一緒に入っている
+        p.promiseInbox = PromiseInbox(received: [try writeFile("スクリーンショット 2026-12-20 18.09.59.png", Fixture.png())])
+        let s = await Importer.run(p, store: store)
+        XCTAssertEqual(s.added, 1)
+        XCTAssertEqual(store.items.map(\.kind), [.image])   // ファイル名がテキストとして入らない
+    }
+
+    func testBareImageFileNameIsNotSavedAsText() async {
+        var p = Payload()
+        p.string = "スクリーンショット 2026-12-20 18.09.59.png"
+        let s = await Importer.run(p, store: store)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(s.failures.count, 1)
+    }
+
+    func testOrdinaryTextMentioningAFileStillSaves() async {
+        var p = Payload()
+        p.string = "このファイル cat.png を見て"
+        _ = await Importer.run(p, store: store)
+        XCTAssertEqual(store.items.count, 1)
+    }
+
+    func testFailedPromiseDoesNotSaveFileNameAsText() async {
+        var p = Payload()
+        p.string = "shot.png"
+        p.promiseInbox = PromiseInbox(received: [])
+        let s = await Importer.run(p, store: store)
+        XCTAssertEqual(s.added, 0)
+        XCTAssertFalse(s.failures.isEmpty)
+        XCTAssertTrue(store.items.isEmpty)
     }
 }

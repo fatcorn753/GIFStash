@@ -44,7 +44,9 @@ final class DropView: NSView {
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         onHover?(false)
-        onDrop?(Payload.read(from: sender.draggingPasteboard))
+        var payload = Payload.read(from: sender.draggingPasteboard)
+        payload.startReceivingPromises()   // ドロップの処理の最中でないと始められない
+        onDrop?(payload)
         return true
     }
 }
