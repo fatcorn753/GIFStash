@@ -1,0 +1,356 @@
+import SwiftUI
+import ServiceManagement
+
+/// 初めての人向けの使い方。ストックが空のときと、歯車メニューの「使い方」で出す。
+struct GuideView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("GIF Stash の使い方").font(.headline)
+            step("square.and.arrow.down", "ためる", "Finder・ブラウザ・Discord などから、このパネルかメニューバーのアイコンへドラッグ&ドロップ。テキストは上の追加ボタンから、またはコピーしてペースト。")
+            step("cursorarrow.click", "コピーする", "カードをクリックするとコピーされます。そのまま ⌘V で貼れます。")
+            step("hand.draw", "貼る", "カードを Discord などへ直接ドラッグしても貼れます。")
+            step("contextualmenu.and.cursorarrow", "編集・削除", "カードを右クリック、またはカーソルを合わせて出るボタンから。")
+            Divider()
+            Label("⌥⌘G でどこからでもパネルを開閉。メニューバーが混んでアイコンが隠れたときも使えます。", systemImage: "keyboard")
+                .font(.caption).foregroundStyle(.secondary)
+            Label("保存先は右上の歯車から変えられます。", systemImage: "gearshape")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func step(_ icon: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon).font(.title3).foregroundStyle(.tint).frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold)
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private enum Filter: String, CaseIterable, Identifiable {
+    case all = "すべて", media = "画像・動画", text = "テキスト"
+    var id: String { rawValue }
+}
+
+private struct EditorState: Identifiable {
+    let id = UUID()
+    var itemID: UUID?
+    var text = ""
+    var source = ""
+}
+
+/// 歯車メニューから呼ぶ操作(実体は AppDelegate)
+struct SettingsActions {
+    var openFolder: () -> Void = {}
+    var changeFolder: () -> Void = {}
+    var resetFolder: () -> Void = {}
+    var quit: () -> Void = {}
+}
+
+struct PanelView: View {
+    @ObservedObject var store: Store
+    var onClose: () -> Void
+    var settings = SettingsActions()
+    @State private var showGuide = false
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    @State private var query = ""
+    @State private var filter: Filter = .all
+    @State private var editor: EditorState?
+    @State private var toast: Notice?
+
+    private var visible: [Item] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return store.items.filter { item in
+            switch filter {
+            case .all: break
+            case .media: if item.isText { return false }
+            case .text: if !item.isText { return false }
+            }
+            guard !q.isEmpty else { return true }
+            return [item.name, item.text, item.source, item.sourceURL].compactMap { $0 }.contains { $0.lowercased().contains(q) }
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                header
+                content
+            }
+            if editor != nil { editorOverlay }
+            if showGuide {
+                ZStack(alignment: .topTrailing) {
+                    Rectangle().fill(.regularMaterial)
+                    GuideView()
+                    Button("閉じる") { showGuide = false }.padding(12)
+                }
+            }
+        }
+        .frame(width: 420, height: 560)
+        .overlay(alignment: .bottom) { toastView }
+        .onReceive(store.$notice) { n in
+            guard let n else { return }
+            toast = n
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { if toast == n { toast = nil } }
+        }
+    }
+
+    private func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            store.post("ログイン時の起動を変更できません: \(error.localizedDescription)", isError: true)
+        }
+        // 失敗や、システム設定で承認待ちの場合もあるので、実際の状態を読み直す
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    // MARK: ヘッダー
+
+    private var header: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                TextField("名前・出典・URL で絞り込み", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Button { editor = EditorState() } label: { Image(systemName: "text.badge.plus") }
+                    .help("テキストを追加")
+                Button { pasteFromClipboard() } label: { Image(systemName: "doc.on.clipboard") }
+                    .help("クリップボードから追加")
+                Menu {
+                    Text("保存先: " + store.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    Button("保存先を変更…", action: settings.changeFolder)
+                    if store.isCustomRoot { Button("保存先を標準に戻す", action: settings.resetFolder) }
+                    Button("ストックフォルダを開く", action: settings.openFolder)
+                    Divider()
+                    Button("使い方") { showGuide.toggle() }
+                    Toggle("ログイン時に起動", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                    Divider()
+                    Button("GIF Stash を終了", action: settings.quit)
+                } label: { Image(systemName: "gearshape") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("設定")
+            }
+            HStack {
+                Picker("", selection: $filter) {
+                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("\(visible.count) 件").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+    }
+
+    // MARK: 一覧
+
+    private var content: some View {
+        let media = visible.filter { !$0.isText }
+        let texts = visible.filter(\.isText)
+        return Group {
+            if store.items.isEmpty {
+                GuideView()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if !media.isEmpty {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
+                                ForEach(media) { item in
+                                    MediaCard(item: item, store: store, onCopy: { copy(item) }, onDelete: { store.delete(item) })
+                                }
+                            }
+                        }
+                        ForEach(texts) { item in
+                            TextCard(item: item, store: store, onCopy: { copy(item) },
+                                     onBody: { finishCopy(Clipboard.copyBody(item)) },
+                                     onEdit: { editor = EditorState(itemID: item.id, text: item.text ?? "", source: item.source ?? "") },
+                                     onDelete: { store.delete(item) })
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.bottom, 12)
+                }
+            }
+        }
+    }
+
+    // MARK: 操作
+
+    private func copy(_ item: Item) { finishCopy(Clipboard.copy(item, store: store)) }
+
+    /// コピー後はパネルを閉じて、直前のアプリへ戻す(すぐ ⌘V できる)
+    private func finishCopy(_ message: String) {
+        store.post(message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onClose() }
+    }
+
+    private func pasteFromClipboard() {
+        let payload = Payload.read(from: .general)
+        Task {
+            let s = await Importer.run(payload, store: store)
+            store.post(s.isEmpty ? "クリップボードに取り込めるものがありません" : s.message, isError: s.added + s.duplicates == 0)
+        }
+    }
+
+    // MARK: テキストエディタ
+
+    private var editorOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.35).onTapGesture { editor = nil }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(editor?.itemID == nil ? "テキストを追加" : "テキストを編集").font(.headline)
+                TextEditor(text: Binding(get: { editor?.text ?? "" }, set: { editor?.text = $0 }))
+                    .font(.body).frame(height: 140)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                TextField("出典・発言者(任意)", text: Binding(get: { editor?.source ?? "" }, set: { editor?.source = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("キャンセル") { editor = nil }.keyboardShortcut(.cancelAction)
+                    Button("保存") { saveEditor() }.keyboardShortcut(.defaultAction)
+                        .disabled((editor?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(14).frame(width: 340)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func saveEditor() {
+        guard let e = editor else { return }
+        do {
+            if let id = e.itemID {
+                try store.updateText(id: id, text: e.text, source: e.source)
+                store.post("更新しました")
+            } else {
+                let r = try store.addText(e.text, source: e.source)
+                store.post(r.duplicate ? "同じ本文が保存済みです" : "追加しました")
+            }
+            editor = nil
+        } catch {
+            store.post(error.localizedDescription, isError: true)
+        }
+    }
+
+    @ViewBuilder private var toastView: some View {
+        if let toast {
+            Text(toast.text)
+                .font(.callout).foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(toast.isError ? Color.red : Color.black.opacity(0.8), in: Capsule())
+                .padding(.bottom, 12)
+                .transition(.opacity)
+        }
+    }
+}
+
+// MARK: カード
+
+private struct MediaCard: View {
+    let item: Item
+    let store: Store
+    let onCopy: () -> Void
+    let onDelete: () -> Void
+    @State private var hover = false
+    @State private var thumb: NSImage?
+
+    var body: some View {
+        let url = store.fileURL(item)
+        ZStack {
+            Color.secondary.opacity(0.15)
+            if hover && item.kind == .gif {
+                AnimatedImage(url: url).allowsHitTesting(false)
+            } else if let thumb {
+                Image(nsImage: thumb).resizable().scaledToFit()
+            }
+            DragSource(writer: { store.pasteboardWriter(for: item) }, image: { thumb }, onClick: onCopy, menu: {
+                var m = [CardMenuEntry(title: "コピー", action: onCopy)]
+                if item.sourceURL != nil { m.append(.init(title: "元 URL をコピー") { store.post(Clipboard.copyURL(item)) }) }
+                m.append(.init(title: "Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([url]) })
+                m += [.separator, .init(title: "削除", action: onDelete)]
+                return m
+            }, onHover: { hover = $0 })
+            VStack {
+                HStack(alignment: .top) {
+                    Text(badge).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 4).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 3))
+                    Spacer()
+                    if hover {
+                        Button(action: onDelete) { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.white, .black.opacity(0.6)).help("削除")
+                    }
+                }
+                Spacer()
+                if item.kind == .video {
+                    Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.white.opacity(0.9)).shadow(radius: 2)
+                    Spacer()
+                }
+            }
+            .padding(4)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hover = $0 }
+        .task(id: item.id) { thumb = await Thumbnails.load(url, kind: item.kind) }
+        .help(item.name)
+    }
+
+    private var badge: String {
+        switch item.kind {
+        case .gif: return "GIF"
+        case .video: return "VIDEO"
+        default: return (item.filename as NSString?)?.pathExtension.uppercased() ?? "IMG"
+        }
+    }
+}
+
+private struct TextCard: View {
+    let item: Item
+    let store: Store
+    let onCopy: () -> Void
+    let onBody: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.text ?? "").lineLimit(5).frame(maxWidth: .infinity, alignment: .leading)
+            if let s = item.source, !s.isEmpty {
+                Text("— \(s)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(hover ? 0.22 : 0.13), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 2)) }
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hover = $0 }
+        .overlay {
+            DragSource(writer: { store.pasteboardWriter(for: item) },
+                       image: { NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil) },
+                       onClick: onCopy,
+                       menu: {
+                           [.init(title: "コピー", action: onCopy), .init(title: "本文だけコピー", action: onBody),
+                            .init(title: "編集", action: onEdit), .separator, .init(title: "削除", action: onDelete)]
+                       },
+                       onHover: { hover = $0 })
+        }
+        // メニューに気づけるよう、ホバー中は編集・削除も見える場所に出す(ドラッグ元より前面)
+        .overlay(alignment: .topTrailing) {
+            if hover {
+                HStack(spacing: 6) {
+                    Button(action: onEdit) { Image(systemName: "pencil") }.help("編集")
+                    Button(action: onDelete) { Image(systemName: "trash") }.help("削除")
+                }
+                .buttonStyle(.borderless)
+                .padding(6)
+            }
+        }
+    }
+}
