@@ -12,6 +12,11 @@ at hand. **Click to copy**, or **drag** them straight into Discord, X, or any ot
 - GIFs stay animated when pasted
 - No third-party dependencies: Swift, SwiftUI and AppKit only
 
+## Chrome extension
+
+There is also a sister project that lives in the browser: [GIF Stash for Chrome](https://github.com/fatcorn753/gif-stash-chrome).
+Save with a right-click; its backups and this app's storage folder can import each other.
+
 ## Install
 
 **From a release:** download `GIFStash-<version>.zip` from [Releases](../../releases), unzip it, and move

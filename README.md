@@ -12,6 +12,11 @@
 - GIF は GIF のまま(動いたまま)貼れます
 - 依存ライブラリなし。Swift + SwiftUI + AppKit だけ
 
+## Chrome 拡張版
+
+ブラウザの中でためたいときは、姉妹版の [GIF Stash for Chrome](https://github.com/fatcorn753/gif-stash-chrome) があります。
+右クリックで保存でき、バックアップはこのアプリと互いに読み込めます。
+
 ## インストール
 
 ### リリースから入れる
