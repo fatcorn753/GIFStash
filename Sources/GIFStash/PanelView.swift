@@ -3,30 +3,47 @@ import ServiceManagement
 
 /// 初めての人向けの使い方。ストックが空のときと、歯車メニューの「使い方」で出す。
 struct GuideView: View {
+    var onClose: (() -> Void)? = nil
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("GIF Stash の使い方").font(.headline)
-            step("square.and.arrow.down", "ためる", "Finder・ブラウザ・Discord などから、このパネルかメニューバーのアイコンへドラッグ&ドロップ。テキストは上の追加ボタンから、またはコピーしてペースト。")
-            step("cursorarrow.click", "コピーする", "カードをクリックするとコピーされます。そのまま ⌘V で貼れます。")
-            step("hand.draw", "貼る", "カードを Discord などへ直接ドラッグしても貼れます。")
-            step("contextualmenu.and.cursorarrow", "編集・削除", "カードを右クリック、またはカーソルを合わせて出るボタンから。")
-            Divider()
-            Label("画面の端にカーソルを当てるか画像をドラッグすると、横からパネルが開きます（📌で固定可能）。", systemImage: "sidebar.right")
-                .font(.caption).foregroundStyle(.secondary)
-            Label("⌥⌘G でどこからでもパネルを開閉。保存先やドロワー位置は右上の歯車から変えられます。", systemImage: "keyboard")
-                .font(.caption).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("GIF Stash の使い方").font(.headline)
+                    Spacer()
+                    if let onClose {
+                        Button("閉じる", action: onClose)
+                    }
+                }
+                step("square.and.arrow.down", "ためる", "ブラウザや Finder から画面の右端やこのパネルへドラッグ&ドロップ。テキストは上の追加ボタンから。")
+                step("cursorarrow.click", "コピーする", "カードをクリックしてコピー。そのまま ⌘V で貼れます。")
+                step("hand.draw", "貼る", "カードを X や Discord などへ直接ドラッグしても貼れます。")
+                step("contextualmenu.and.cursorarrow", "編集・削除", "カードを右クリック、またはカーソルを合わせて出るボタンから。")
+                Divider()
+                tip("sidebar.right", "画面の端にカーソルを当てるか画像をドラッグすると横から開きます。📌 で開いたまま固定できます。")
+                tip("slider.horizontal.3", "左端・上下端のドラッグでサイズ調整。歯車の「表示場所」からメニューバーやドロワーの ON/OFF を切り替えられます。")
+                tip("keyboard", "⌥⌘G でどこからでも開閉できます。")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func step(_ icon: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).font(.title3).foregroundStyle(.tint).frame(width: 26)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).font(.title3).foregroundStyle(.tint).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.semibold)
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private func tip(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).font(.caption).foregroundStyle(.secondary).frame(width: 16).padding(.top, 2)
+            Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -81,18 +98,16 @@ struct PanelView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                header
-                content
-            }
-            if editor != nil { editorOverlay }
             if showGuide {
-                ZStack(alignment: .topTrailing) {
-                    Rectangle().fill(.regularMaterial)
-                    GuideView()
-                    Button("閉じる") { showGuide = false }.padding(12)
+                GuideView(onClose: { showGuide = false })
+                    .background(Color(nsColor: .windowBackgroundColor))
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    content
                 }
             }
+            if editor != nil { editorOverlay }
         }
         .frame(minWidth: 230, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity)
         .overlay(alignment: .bottom) { toastView }
