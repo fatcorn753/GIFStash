@@ -2,15 +2,16 @@
 
 [English](README.en.md)
 
-気に入った GIF・画像・動画・テキスト(語録・名言)をメニューバーにためておき、Discord や X など
+気に入った GIF・画像・動画・テキスト(語録・名言)を画面端のサイドパネルやメニューバーにためておき、Discord や X など
 どのアプリへも **クリックでコピー**、または **ドラッグで貼り付け** できる Mac アプリです。
 
 <p align="center"><img src="docs/panel.png" alt="GIF Stash のパネル" width="380"></p>
 
-- メニューバーに常駐し、Dock には出ません(`LSUIElement`)
+- 画面の右端（または左端）にカーソルを当てる・画像をドラッグするだけで横からスライドして開きます（📌 で固定表示・幅/高さのリサイズも可能）
+- メニューバーアイコンと画面端ドロワーは、歯車の「表示場所」からそれぞれ ON/OFF できます（Dock には出ません `LSUIElement`）
 - 保存はすべてローカル。ネットワークに送るデータはありません(リンクのドラッグ取り込み時の、そのリンク先への取得だけ)
 - GIF は GIF のまま(動いたまま)貼れます
-- 依存ライブラリなし。Swift + SwiftUI + AppKit だけ
+- Apple Silicon / Intel 両対応（Universal Binary）、依存ライブラリなし（Swift + SwiftUI + AppKit だけ）
 
 ## Chrome 拡張版
 

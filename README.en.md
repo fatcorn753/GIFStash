@@ -2,15 +2,16 @@
 
 [日本語](README.md)
 
-A menu bar app for macOS that keeps your favorite GIFs, images, videos and text snippets (quotes, catchphrases)
+A macOS edge-drawer & menu bar app that keeps your favorite GIFs, images, videos and text snippets (quotes, catchphrases)
 at hand. **Click to copy**, or **drag** them straight into Discord, X, or any other app.
 
 <p align="center"><img src="docs/panel.png" alt="GIF Stash panel" width="380"></p>
 
-- Lives in the menu bar (no Dock icon)
+- Slides out from the right (or left) screen edge on hover or drag-in, with 📌 pin-to-stay-open and resizable width/height
+- Toggle the menu bar icon and edge drawer independently from the gear menu → "表示場所" (no Dock icon)
 - Everything is stored locally. The only network access is fetching a link you drag in
 - GIFs stay animated when pasted
-- No third-party dependencies: Swift, SwiftUI and AppKit only
+- Universal Binary (Apple Silicon & Intel), no third-party dependencies: Swift, SwiftUI and AppKit only
 
 ## Chrome extension
 
@@ -41,8 +42,10 @@ cd GIFStash
 
 | Goal | How |
 | --- | --- |
-| Open / close the panel | Menu bar icon, or **⌥⌘G** |
-| Add items | Drag & drop from Finder, a browser, Discord… onto the icon or the panel |
+| Open / close the panel | Hover or drag onto the screen edge, click the menu bar icon, or press **⌥⌘G** |
+| Keep open / resize | Click **📌** to pin open; drag the inner/top/bottom edges to resize width and height |
+| Toggle menu bar / drawer | Gear menu → "表示場所" to turn the menu bar icon or edge drawer (right / left / off) on or off |
+| Add items | Drag & drop from Finder, a browser, Discord… onto the screen edge, panel, or menu bar icon |
 | Add from clipboard | The clipboard button in the panel |
 | Add text | The add-text button, or drop text. Edit an item to add a source |
 | Copy | Click a card, then ⌘V in the previous app |
