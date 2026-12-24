@@ -9,6 +9,7 @@ struct Payload {
     var htmlMediaURLs: [URL] = []
     var gif: Data?
     var imageData: Data?
+    var tiffData: Data?
     var string: String?
     /// ファイルの「受け渡しの約束」。スクリーンショットのサムネイルなどは、ファイルの実体ではなくこの形でドラッグされる。
     /// 受け取りはドロップの処理の最中にしか始められない(AppKit の決まり)ので、`startReceivingPromises()` で始めておく。
@@ -16,8 +17,11 @@ struct Payload {
     var promiseInbox: PromiseInbox?
 
     static let gifType = NSPasteboard.PasteboardType("com.compuserve.gif")
+    static let jpegType = NSPasteboard.PasteboardType("public.jpeg")
+    static let chromiumImageHTMLType = NSPasteboard.PasteboardType("org.chromium.image-html")
     static let dragTypes: [NSPasteboard.PasteboardType] =
-        [.fileURL, .URL, .png, .tiff, .string, .html, gifType] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        [.fileURL, .URL, .png, jpegType, .tiff, .string, .html, chromiumImageHTMLType, gifType]
+        + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     static func read(from pb: NSPasteboard) -> Payload {
         var p = Payload()
@@ -25,20 +29,34 @@ struct Payload {
         let urls = (pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         p.files = urls.filter(\.isFileURL).map { ($0 as NSURL).filePathURL ?? $0 }
         p.webURLs = urls.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
-        if let html = pb.string(forType: .html) { p.htmlMediaURLs = mediaURLs(inHTML: html) }
+        let htmls = [pb.string(forType: chromiumImageHTMLType), pb.string(forType: .html)].compactMap { $0 }
+        for html in htmls {
+            for u in mediaURLs(inHTML: html) where !p.htmlMediaURLs.contains(u) {
+                p.htmlMediaURLs.append(u)
+            }
+        }
         p.gif = pb.data(forType: gifType)
+        // 圧縮済みの PNG / JPEG はそのまま保存できるので変換不要で高速（Chrome の画像ドラッグでも確実に入る）
         if let png = pb.data(forType: .png) {
             p.imageData = png
-        } else if let tiff = pb.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) {
-            p.imageData = rep.representation(using: .png, properties: [:])
+        } else if let jpg = pb.data(forType: jpegType) {
+            p.imageData = jpg
+        } else if p.files.isEmpty && p.promises.isEmpty && p.htmlMediaURLs.isEmpty && p.webURLs.isEmpty {
+            // 巨大な非圧縮 TIFF の読み出しは URL・ファイル・PNG/JPEG が無いときだけ
+            p.tiffData = pb.data(forType: .tiff)
         }
         p.string = pb.string(forType: .string)
         return p
     }
 
+    private static let mediaURLRegex = try? NSRegularExpression(
+        pattern: #"<(?:img|video|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"#,
+        options: .caseInsensitive
+    )
+
     /// `<img src>` / `<video src>` / `<source src>` の http(s) URL を出現順に返す
     static func mediaURLs(inHTML html: String) -> [URL] {
-        guard let re = try? NSRegularExpression(pattern: #"<(?:img|video|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"#, options: .caseInsensitive) else { return [] }
+        guard let re = mediaURLRegex else { return [] }
         let ns = html as NSString
         return re.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             let raw = ns.substring(with: m.range(at: 1)).replacingOccurrences(of: "&amp;", with: "&")
@@ -48,9 +66,23 @@ struct Payload {
     }
 
     /// `performDragOperation` の中で呼ぶ。ドロップの後(非同期の取り込みの中)で呼ぶと AppKit が例外で落ちる。
+    /// ただし Web 画像のドラッグでは URL と一緒にプロミスが載ることがあり、プロミス待ちで数秒〜15秒遅延するため、
+    /// すでにファイルや Web URL がある場合はプロミス受け取りを行わない。
     @MainActor
     mutating func startReceivingPromises() {
+        guard files.isEmpty && htmlMediaURLs.isEmpty && webURLs.isEmpty else {
+            promises = []
+            return
+        }
         if !promises.isEmpty { promiseInbox = PromiseInbox(receivers: promises) }
+    }
+
+    /// ドロップ情報から Payload を組み立ててプロミス受け取りを開始する共通ヘルパー。
+    @MainActor
+    static func from(draggingInfo sender: NSDraggingInfo) -> Payload {
+        var payload = read(from: sender.draggingPasteboard)
+        payload.startReceivingPromises()
+        return payload
     }
 }
 
@@ -80,8 +112,8 @@ final class PromiseInbox {
                 MainActor.assumeIsolated { self.arrived(url, error: error) }
             }
         }
-        // 送り元が応じないときに固まらないよう、15 秒で切り上げる
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [self] in
+        // 送り元が応じないときに固まらないよう、4 秒で切り上げる
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
             MainActor.assumeIsolated { self.finish() }
         }
     }
@@ -169,6 +201,7 @@ enum Importer {
         if !files.isEmpty || !p.files.isEmpty || promised { return s }
 
         // 2. Web 上の画像・動画の URL(ブラウザからのドラッグ)。元の GIF/動画をそのまま取る
+        //    すでにペーストボードに JPEG/PNG 本体があり、元 URL がリンク先ページ(非画像)の場合は即フォールバックする
         for url in p.htmlMediaURLs + p.webURLs {
             if s.added + s.duplicates > 0 { break }  // 最初に取れたものだけ(同じ画像を二重に数えない)
             do {
@@ -181,10 +214,21 @@ enum Importer {
         if s.added + s.duplicates > 0 { return s }
         s.failures.removeAll()
 
-        // 3. 画像データそのもの
+        // 3. 画像データそのもの(Chrome の public.jpeg / public.png / GIF、TIFF はバックグラウンド変換)
         if let d = p.gif ?? p.imageData {
-            record(Result { try store.addMedia(d, name: "クリップボード画像") })
+            let src = p.htmlMediaURLs.first ?? p.webURLs.first
+            let name = src.map(nameFrom) ?? "クリップボード画像"
+            record(Result { try store.addMedia(d, name: name, sourceURL: src?.absoluteString) })
             return s
+        }
+        if let tiff = p.tiffData {
+            let png: Data? = await Task.detached(priority: .userInitiated) {
+                NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+            }.value
+            if let d = png ?? p.tiffData {
+                record(Result { try store.addMedia(d, name: "クリップボード画像") })
+                return s
+            }
         }
 
         // 4. テキスト(URL だけで取得に失敗した場合もテキストとして残す)
@@ -208,21 +252,22 @@ enum Importer {
     }
 
     private static func download(_ url: URL) async throws -> Data {
-        // ページへのリンクや巨大ファイルを丸ごと落とさないよう、先に HEAD で種類と大きさを見る(拒否するサーバーは素通し)
-        var head = URLRequest(url: url, timeoutInterval: 6)
-        head.httpMethod = "HEAD"
-        if let (_, hres) = try? await URLSession.shared.data(for: head), let http = hres as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+        // HEAD との 2 往復をやめて 1 回の GET で取得し、レスポンスヘッダとサイズを検証する
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("image/*, video/*;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
+        let (data, res) = try await URLSession.shared.data(for: req)
+        if let http = res as? HTTPURLResponse {
+            guard (200..<300).contains(http.statusCode) else {
+                throw StoreError(message: "取得に失敗しました (HTTP \(http.statusCode))")
+            }
             let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             if type.hasPrefix("text/") || type.contains("html") || type.contains("json") {
                 throw StoreError(message: "画像・動画のリンクではありません")
             }
-            if http.expectedContentLength > Int64(maxBytes) { throw StoreError(message: "200MB を超えています") }
         }
-        let (data, res) = try await URLSession.shared.data(from: url)
-        if let http = res as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw StoreError(message: "取得に失敗しました (HTTP \(http.statusCode))")
+        guard data.count <= maxBytes else {
+            throw StoreError(message: "200MB を超えています")
         }
-        guard data.count <= maxBytes else { throw StoreError(message: "200MB を超えています") }
         return data
     }
 

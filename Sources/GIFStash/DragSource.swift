@@ -58,10 +58,13 @@ final class DragSourceView: NSView, NSDraggingSource {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        resetHoverTrackingArea()
     }
-    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseEntered(with event: NSEvent) {
+        // 外部からのドラッグ通過中にカードホバーが連打されて重くなるのを防ぐ
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        onHover?(true)
+    }
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 
     /// パネルがキーでなくても最初のクリック・ドラッグから効かせる

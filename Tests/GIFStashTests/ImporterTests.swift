@@ -97,4 +97,18 @@ extension ImporterTests {
         let html = #"<a href="https://www.youtube.com/watch?v=x"><img class="a" src="https://i.ytimg.com/vi/x/hq.webp?a=1&amp;b=2"></a><img src='data:image/png;base64,AA'>"#
         XCTAssertEqual(Payload.mediaURLs(inHTML: html).map(\.absoluteString), ["https://i.ytimg.com/vi/x/hq.webp?a=1&b=2"])
     }
+
+    func testReadsChromiumHTMLAndJPEGFromPasteboard() async {
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
+        let pb = NSPasteboard.withUniqueName()
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(#"<img src="https://cdn.example.com/funny.jpg">"#, forType: Payload.chromiumImageHTMLType)
+        item.setData(jpeg, forType: Payload.jpegType)
+        pb.writeObjects([item])
+
+        let p = Payload.read(from: pb)
+        XCTAssertEqual(p.htmlMediaURLs.map(\.absoluteString), ["https://cdn.example.com/funny.jpg"])
+        XCTAssertEqual(p.imageData, jpeg)
+    }
 }

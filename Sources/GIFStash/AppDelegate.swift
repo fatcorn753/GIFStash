@@ -35,18 +35,19 @@ final class DropView: NSView {
         }
     }
 
+    override func wantsPeriodicDraggingUpdates() -> Bool { false }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onHover?(true)
+        // 自アプリ内（パネル上のカード）からのドラッグではドロップ枠を出さない
+        if sender.draggingSource == nil { onHover?(true) }
         return .copy
     }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
     override func draggingExited(_ sender: NSDraggingInfo?) { onHover?(false) }
     override func draggingEnded(_ sender: NSDraggingInfo) { onHover?(false) }
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         onHover?(false)
-        var payload = Payload.read(from: sender.draggingPasteboard)
-        payload.startReceivingPromises()   // ドロップの処理の最中でないと始められない
-        onDrop?(payload)
+        onDrop?(Payload.from(draggingInfo: sender))
         return true
     }
 }
@@ -55,22 +56,35 @@ final class DropView: NSView {
 final class PanelController: NSViewController {
     private let hosting: NSHostingView<PanelView>
     private let onDrop: (Payload) -> Void
+    private let onDragHover: (Bool) -> Void
+    private let fixedPopoverSize: NSSize?
 
-    init(store: Store, onClose: @escaping () -> Void, settings: SettingsActions, onDrop: @escaping (Payload) -> Void) {
-        hosting = NSHostingView(rootView: PanelView(store: store, onClose: onClose, settings: settings))
+    init(store: Store, drawer: DrawerConfig, onClose: @escaping () -> Void, settings: SettingsActions, onDrop: @escaping (Payload) -> Void, onDragHover: @escaping (Bool) -> Void = { _ in }, popoverSize: NSSize? = nil) {
+        hosting = NSHostingView(rootView: PanelView(store: store, drawer: drawer, onClose: onClose, settings: settings))
+        // ドロワーのウィンドウサイズを NSHostingView が勝手に上書きして高さがズレるのを防ぐ
+        hosting.sizingOptions = []
         self.onDrop = onDrop
+        self.onDragHover = onDragHover
+        self.fixedPopoverSize = popoverSize
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let drop = DropView(frame: NSRect(x: 0, y: 0, width: 420, height: 560))
+        let initial = fixedPopoverSize ?? NSSize(width: 360, height: 620)
+        let drop = DropView(frame: NSRect(origin: .zero, size: initial))
         drop.onDrop = onDrop
-        hosting.frame = drop.bounds
-        hosting.autoresizingMask = [.width, .height]
+        drop.onHover = onDragHover
+        hosting.translatesAutoresizingMaskIntoConstraints = false
         drop.addSubview(hosting)
+        NSLayoutConstraint.activate([
+            hosting.leadingAnchor.constraint(equalTo: drop.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: drop.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: drop.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: drop.bottomAnchor),
+        ])
         view = drop
-        preferredContentSize = NSSize(width: 420, height: 560)
+        if let fixedPopoverSize { preferredContentSize = fixedPopoverSize }
     }
 }
 
@@ -83,15 +97,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }()
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
+    private let drawerConfig = DrawerConfig()
+    private var drawer: EdgeDrawerController!
+    private var settings = SettingsActions()
     private var hotKey: HotKey?
     private var lastPopoverClose = Date.distantPast
     private var unseenError: Notice?
-    private let normalIcon = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: "GIF Stash")
+
+    private static let normalIcon = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: "GIF Stash")
+    private static let dropIcon = NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: nil)
+    private static let warnIcon = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "取り込みに失敗")
+    private static let checkIcon = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+
+    private var isPanelShown: Bool {
+        popover.isShown || (drawer?.isShown ?? false)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.autosaveName = "GIFStashStatusItem"
+        statusItem.isVisible = drawerConfig.showMenuBarIcon
         if let button = statusItem.button {
-            button.image = normalIcon
+            button.image = Self.normalIcon
             button.target = self
             button.action = #selector(statusClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -100,38 +127,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             drop.autoresizingMask = [.width, .height]
             drop.passClicksThrough = true
             drop.onDrop = { [weak self] in self?.handleDrop($0, fromIcon: true) }
-            drop.onHover = { [weak button, weak self] on in button?.image = on ? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: nil) : self?.restIcon }
+            drop.onHover = { [weak button, weak self] on in button?.image = on ? Self.dropIcon : self?.restIcon }
             button.addSubview(drop)
         }
 
+        settings = SettingsActions(
+            openFolder: { [weak self] in self?.openFolder() },
+            // ダイアログはパネルを閉じてから出す(開いたままだと隠れる・閉じられる)
+            changeFolder: { [weak self] in self?.closePanel(); DispatchQueue.main.async { self?.changeFolder() } },
+            resetFolder: { [weak self] in self?.closePanel(); DispatchQueue.main.async { self?.resetFolder() } },
+            onDrawerChanged: { [weak self] in
+                guard let self else { return }
+                if self.drawerConfig.edge == .off && !self.drawerConfig.showMenuBarIcon {
+                    self.drawerConfig.showMenuBarIcon = true
+                }
+                self.statusItem.isVisible = self.drawerConfig.showMenuBarIcon
+                self.drawer.syncLayout()
+                if self.drawerConfig.edge != .off { self.popover.contentViewController = nil }
+            },
+            onPinChanged: { [weak self] in self?.drawer.updatePinnedState() },
+            quit: { NSApp.terminate(nil) }
+        )
+
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = PanelController(
+
+        // ポップオーバー用コントローラはドロワーがオフのときだけ遅延生成し、メモリと再描画負荷を抑える
+        let drawerContent = PanelController(
             store: store,
-            onClose: { [weak self] in self?.popover.performClose(nil) },
-            settings: SettingsActions(
-                openFolder: { [weak self] in self?.openFolder() },
-                // ダイアログはポップオーバーを閉じてから出す(開いたままだと隠れる・閉じられる)
-                changeFolder: { [weak self] in self?.popover.performClose(nil); DispatchQueue.main.async { self?.changeFolder() } },
-                resetFolder: { [weak self] in self?.popover.performClose(nil); DispatchQueue.main.async { self?.resetFolder() } },
-                quit: { NSApp.terminate(nil) }),
-            onDrop: { [weak self] in self?.handleDrop($0, fromIcon: false) })
+            drawer: drawerConfig,
+            onClose: { [weak self] in self?.drawer.hide() },
+            settings: settings,
+            onDrop: { [weak self] in self?.handleDrop($0, fromIcon: false) },
+            onDragHover: { [weak self] on in self?.drawer?.setDropTargeted(on) })
+        drawer = EdgeDrawerController(config: drawerConfig, contentViewController: drawerContent)
+        drawer.onOpen = { [weak self] in self?.flushUnseenError() }
+        drawer.onDropOnHandle = { [weak self] payload in self?.handleDrop(payload, fromIcon: false) }
 
         // ⌥⌘G でどのアプリからでもパネルを開閉
         hotKey = HotKey(keyCode: UInt32(kVK_ANSI_G), modifiers: UInt32(cmdKey | optionKey)) { [weak self] in
-            self?.togglePopover()
+            self?.togglePanel()
         }
-        // 初回起動: メニューバーにしか出ないアプリなので、パネルを開いて場所と使い方を見せる
+        // 初回起動 or ピン留め中: パネルを開いて場所と使い方を見せる
         if !UserDefaults.standard.bool(forKey: "didShowWelcome") {
             UserDefaults.standard.set(true, forKey: "didShowWelcome")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                if self?.popover.isShown == false { self?.togglePopover() }
+                if self?.isPanelShown == false { self?.togglePanel() }
+            }
+        } else if drawerConfig.edge != .off && drawerConfig.isPinned {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.drawer.show()
             }
         }
         // `open GIFStash.app --args --show` で起動直後にパネルを出す(動作確認用)
         if CommandLine.arguments.contains("--show") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.togglePopover() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.togglePanel() }
         }
+    }
+
+    /// 起動中にアプリアイコンをダブルクリックしたらパネルを開く（「応答しない？」と誤解されないように）
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !isPanelShown { togglePanel() }
+        return true
     }
 
     /// Finder の「このアプリで開く」や `open -a GIFStash file.gif` で取り込む
@@ -142,17 +199,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func handleDrop(_ payload: Payload, fromIcon: Bool) {
+        // Web 画像のダウンロードなど時間がかかる場合にすぐ反応を返す
+        if payload.files.isEmpty && payload.promises.isEmpty && (!payload.htmlMediaURLs.isEmpty || !payload.webURLs.isEmpty) {
+            store.post("保存しています…")
+        }
         Task {
             let s = await Importer.run(payload, store: store)
             guard !s.isEmpty else { return }
             let failed = s.added + s.duplicates == 0
             store.post(s.message, isError: failed)
-            guard !popover.isShown else { return }
+            guard !isPanelShown else { return }
             // パネルが閉じていると通知が見えないので、アイコンで知らせる。
             // 失敗はパネルを開くまで警告アイコンのまま残す(時間で消すと見逃す)
             if failed {
                 unseenError = store.notice
-                statusItem.button?.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "取り込みに失敗")
+                statusItem.button?.image = Self.warnIcon
             } else {
                 flashIcon()
             }
@@ -161,11 +222,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     /// 失敗が未確認なら警告アイコン、それ以外は通常アイコン
     private var restIcon: NSImage? {
-        unseenError == nil ? normalIcon : NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "取り込みに失敗")
+        unseenError == nil ? Self.normalIcon : Self.warnIcon
     }
 
     private func flashIcon() {
-        statusItem.button?.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+        statusItem.button?.image = Self.checkIcon
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
             self?.statusItem.button?.image = self?.restIcon
         }
@@ -175,11 +236,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             showMenu()
         } else {
-            togglePopover()
+            togglePanel()
         }
     }
 
     func popoverDidClose(_ notification: Notification) { lastPopoverClose = Date() }
+
+    private func closePanel() {
+        if popover.isShown { popover.performClose(nil) }
+        if drawer?.isShown == true && !drawerConfig.isPinned { drawer.hide(animated: false) }
+    }
+
+    private func flushUnseenError() {
+        if let e = unseenError {
+            unseenError = nil
+            statusItem.button?.image = Self.normalIcon
+            DispatchQueue.main.async { [weak self] in self?.store.post(e.text, isError: true) }
+        }
+    }
+
+    private func togglePanel() {
+        if drawerConfig.edge != .off {
+            if popover.isShown { popover.performClose(nil) }
+            drawer.toggle()
+            return
+        }
+        togglePopover()
+    }
 
     private func togglePopover() {
         if popover.isShown {
@@ -188,15 +271,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // アイコンのクリックで transient が先に閉じたあと、同じクリックで開き直さない
             return
         } else if let button = statusItem.button {
+            if popover.contentViewController == nil {
+                popover.contentViewController = PanelController(
+                    store: store,
+                    drawer: drawerConfig,
+                    onClose: { [weak self] in self?.popover.performClose(nil) },
+                    settings: settings,
+                    onDrop: { [weak self] in self?.handleDrop($0, fromIcon: false) },
+                    popoverSize: NSSize(width: 420, height: 560))
+            }
             NSApp.activate()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
-            if let e = unseenError {
-                // 閉じている間の失敗を、開いたときに改めて出す
-                unseenError = nil
-                statusItem.button?.image = normalIcon
-                DispatchQueue.main.async { [weak self] in self?.store.post(e.text, isError: true) }
-            }
+            flushUnseenError()
         }
     }
 

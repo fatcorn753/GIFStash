@@ -145,12 +145,15 @@ final class Store: ObservableObject {
         return (item, false)
     }
 
+    private static func displayName(from text: String) -> String {
+        String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(40))
+    }
+
     func addText(_ raw: String, source: String = "") throws -> (item: Item, duplicate: Bool) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw StoreError(message: "テキストが空です") }
         if let existing = items.first(where: { $0.kind == .text && $0.text == text }) { return (existing, true) }
-        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let item = Item(id: UUID(), kind: .text, name: String(flat.prefix(40)), filename: nil, hash: nil,
+        let item = Item(id: UUID(), kind: .text, name: Self.displayName(from: text), filename: nil, hash: nil,
                         text: text, source: source.trimmingCharacters(in: .whitespacesAndNewlines),
                         sourceURL: nil, createdAt: Date())
         items.insert(item, at: 0)
@@ -164,12 +167,16 @@ final class Store: ObservableObject {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].text = text
         items[i].source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        items[i].name = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(40))
+        items[i].name = Self.displayName(from: text)
         save()
     }
 
     func delete(_ item: Item) {
-        if item.filename != nil { try? FileManager.default.removeItem(at: fileURL(item)) }
+        if item.filename != nil {
+            let url = fileURL(item)
+            Thumbnails.evict(url)
+            try? FileManager.default.removeItem(at: url)
+        }
         items.removeAll { $0.id == item.id }
         save()
     }

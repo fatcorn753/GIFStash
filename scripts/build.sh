@@ -12,11 +12,13 @@ VERSION="$(tr -d '[:space:]' < VERSION)"
 
 # CommandLineTools には SwiftUI のマクロが無いため、Xcode のツールチェーンを使う
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-swift build -c release
+# Apple Silicon / Intel 両対応の Universal Binary でビルドする
+swift build -c release --arch arm64 --arch x86_64
+BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
 
 rm -rf dist
 mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
-cp ".build/release/${APP_NAME}" "${APP}/Contents/MacOS/${APP_NAME}"
+cp "${BIN_DIR}/${APP_NAME}" "${APP}/Contents/MacOS/${APP_NAME}"
 cp icon/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
 
 cat > "${APP}/Contents/Info.plist" <<PLIST

@@ -11,9 +11,9 @@ struct GuideView: View {
             step("hand.draw", "貼る", "カードを Discord などへ直接ドラッグしても貼れます。")
             step("contextualmenu.and.cursorarrow", "編集・削除", "カードを右クリック、またはカーソルを合わせて出るボタンから。")
             Divider()
-            Label("⌥⌘G でどこからでもパネルを開閉。メニューバーが混んでアイコンが隠れたときも使えます。", systemImage: "keyboard")
+            Label("画面の端にカーソルを当てるか画像をドラッグすると、横からパネルが開きます（📌で固定可能）。", systemImage: "sidebar.right")
                 .font(.caption).foregroundStyle(.secondary)
-            Label("保存先は右上の歯車から変えられます。", systemImage: "gearshape")
+            Label("⌥⌘G でどこからでもパネルを開閉。保存先やドロワー位置は右上の歯車から変えられます。", systemImage: "keyboard")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
@@ -48,11 +48,14 @@ struct SettingsActions {
     var openFolder: () -> Void = {}
     var changeFolder: () -> Void = {}
     var resetFolder: () -> Void = {}
+    var onDrawerChanged: () -> Void = {}
+    var onPinChanged: () -> Void = {}
     var quit: () -> Void = {}
 }
 
 struct PanelView: View {
     @ObservedObject var store: Store
+    @ObservedObject var drawer: DrawerConfig
     var onClose: () -> Void
     var settings = SettingsActions()
     @State private var showGuide = false
@@ -91,7 +94,7 @@ struct PanelView: View {
                 }
             }
         }
-        .frame(width: 420, height: 560)
+        .frame(minWidth: 230, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity)
         .overlay(alignment: .bottom) { toastView }
         .onReceive(store.$notice) { n in
             guard let n else { return }
@@ -116,38 +119,118 @@ struct PanelView: View {
     // MARK: ヘッダー
 
     private var header: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                TextField("名前・出典・URL で絞り込み", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                Button { editor = EditorState() } label: { Image(systemName: "text.badge.plus") }
-                    .help("テキストを追加")
-                Button { pasteFromClipboard() } label: { Image(systemName: "doc.on.clipboard") }
-                    .help("クリップボードから追加")
+        VStack(spacing: 7) {
+            // 1段目: タイトル・件数（左） / ピン留め・設定・閉じる（右端から最短距離）
+            HStack(spacing: 8) {
+                Text("GIF Stash")
+                    .font(.system(size: 13, weight: .bold))
+                Text("\(visible.count) 件")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                Spacer()
+                if drawer.edge != .off {
+                    Button {
+                        drawer.isPinned.toggle()
+                        settings.onPinChanged()
+                    } label: {
+                        Image(systemName: drawer.isPinned ? "pin.fill" : "pin")
+                            .foregroundStyle(drawer.isPinned ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(drawer.isPinned ? "ピン留め中（常に表示）" : "ピン留めして開いたままにする")
+                }
                 Menu {
                     Text("保存先: " + store.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                     Button("保存先を変更…", action: settings.changeFolder)
                     if store.isCustomRoot { Button("保存先を標準に戻す", action: settings.resetFolder) }
                     Button("ストックフォルダを開く", action: settings.openFolder)
                     Divider()
+                    Menu("表示場所") {
+                        Toggle("メニューバーアイコンを表示", isOn: Binding(
+                            get: { drawer.showMenuBarIcon },
+                            set: {
+                                drawer.showMenuBarIcon = $0
+                                settings.onDrawerChanged()
+                            }
+                        ))
+                        .disabled(drawer.edge == .off)
+                        Divider()
+                        Text("画面端ドロワー")
+                        ForEach(DrawerEdge.allCases) { edge in
+                            Button {
+                                drawer.edge = edge
+                                settings.onDrawerChanged()
+                            } label: {
+                                if drawer.edge == edge {
+                                    Label(edge.title, systemImage: "checkmark")
+                                } else {
+                                    Text(edge.title)
+                                }
+                            }
+                        }
+                        if drawer.edge != .off {
+                            Divider()
+                            ForEach(HandleStyle.allCases) { style in
+                                Button {
+                                    drawer.handleStyle = style
+                                    settings.onDrawerChanged()
+                                } label: {
+                                    if drawer.handleStyle == style {
+                                        Label(style.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(style.title)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("サイズを標準に戻す") {
+                                drawer.width = DrawerConfig.defaultWidth
+                                drawer.height = DrawerConfig.defaultHeight
+                                settings.onDrawerChanged()
+                            }
+                        }
+                    }
                     Button("使い方") { showGuide.toggle() }
                     Toggle("ログイン時に起動", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
                     Divider()
                     Button("GIF Stash を終了", action: settings.quit)
-                } label: { Image(systemName: "gearshape") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("設定")
-            }
-            HStack {
-                Picker("", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                Text("\(visible.count) 件").font(.caption).foregroundStyle(.secondary)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("設定")
+                if drawer.edge != .off {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("閉じる（Esc / ⌥⌘G）")
+                }
             }
+            // 2段目: 広い検索欄 + テキスト追加 / クリップボード貼付
+            HStack(spacing: 6) {
+                TextField("絞り込み…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Button { editor = EditorState() } label: { Image(systemName: "text.badge.plus") }
+                    .help("テキストを追加")
+                Button { pasteFromClipboard() } label: { Image(systemName: "doc.on.clipboard") }
+                    .help("クリップボードから追加")
+            }
+            // 3段目: 種類フィルタ
+            Picker("", selection: $filter) {
+                ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
         }
-        .padding(8)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     // MARK: 一覧
@@ -162,7 +245,7 @@ struct PanelView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if !media.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
                                 ForEach(media) { item in
                                     MediaCard(item: item, store: store, onCopy: { copy(item) }, onDelete: { store.delete(item) })
                                 }
@@ -185,10 +268,12 @@ struct PanelView: View {
 
     private func copy(_ item: Item) { finishCopy(Clipboard.copy(item, store: store)) }
 
-    /// コピー後はパネルを閉じて、直前のアプリへ戻す(すぐ ⌘V できる)
+    /// コピー後はピン留め OFF ならパネルを閉じて直前のアプリへ戻す（すぐ ⌘V できる）
     private func finishCopy(_ message: String) {
         store.post(message)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onClose() }
+        if !drawer.isPinned {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { onClose() }
+        }
     }
 
     private func pasteFromClipboard() {
@@ -218,8 +303,9 @@ struct PanelView: View {
                         .disabled((editor?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .padding(14).frame(width: 340)
+            .padding(14).frame(maxWidth: 340)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
         }
     }
 
